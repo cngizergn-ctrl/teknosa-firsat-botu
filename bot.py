@@ -122,6 +122,15 @@ def main():
             html = fetch(url)
             products = extract_products(html)
             print("Bulunan ürün:", len(products))
+                    try:
+            html = fetch(url)
+            products = extract_products(html)
+            print("Bulunan ürün:", len(products))
+
+            # Buraya ekle:
+            if len(products) == 0:
+                print("HTML uzunluğu:", len(html))
+                print("İlk 500 karakter:", html[:500])
 
             for product in products:
                 found += 1
