@@ -6,173 +6,254 @@ import time
 import hashlib
 import urllib.request
 import urllib.parse
+import urllib.error
 from html import unescape
 from datetime import datetime
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 CHAT_ID = os.environ["CHAT_ID"]
 
+BASE_URL = "https://www.teknosa.com"
+
 URLS = [
     "https://www.teknosa.com/cep-telefonu-c-100001",
-    "https://www.teknosa.com/tablet-c-100002",
-    "https://www.teknosa.com/bilgisayar-c-116001",
-    "https://www.teknosa.com/televizyon-c-100003",
-    "https://www.teknosa.com/kulaklik-c-100004",
-    "https://www.teknosa.com/"
+    "https://www.teknosa.com/tablet-c-100006",
+    "https://www.teknosa.com/dizustu-bilgisayar-c-100003",
+    "https://www.teknosa.com/masaustu-bilgisayar-c-100004",
+    "https://www.teknosa.com/televizyon-c-100005",
+    "https://www.teknosa.com/kulaklik-c-100008",
+    "https://www.teknosa.com/beyaz-esya-c-100010",
+    "https://www.teknosa.com/kucuk-ev-aletleri-c-100011",
+    "https://www.teknosa.com/oyun-konsollari-c-100012",
+    "https://www.teknosa.com/akilli-saat-c-100009",
 ]
 
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
-    "Accept-Language": "tr-TR,tr;q=0.9"
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept-Language": "tr-TR,tr;q=0.9,en;q=0.8",
 }
 
-DATA_FILE = "products.json"
+DATABASE = "products.json"
 
 
-def telegram(message):
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    data = urllib.parse.urlencode({
-        "chat_id": CHAT_ID,
-        "text": message,
-        "disable_web_page_preview": False
-    }).encode()
-
-    req = urllib.request.Request(url, data=data)
-    with urllib.request.urlopen(req, timeout=20) as response:
-        print("Telegram:", response.status)
-
-
-def fetch(url):
-    req = urllib.request.Request(url, headers=HEADERS)
-    with urllib.request.urlopen(req, timeout=30) as response:
-        return response.read().decode("utf-8", errors="ignore")
-
-
-def extract_products(html):
-    products = []
-    pattern = r'<a[^>]+href=["\']([^"\']*p-[^"\']+)["\'][^>]*>(.*?)</a>'
-
-    for match in re.finditer(pattern, html, re.I | re.S):
-        link, content = match.groups()
-        title = re.sub(r"<[^>]+>", " ", content)
-        title = unescape(re.sub(r"\s+", " ", title)).strip()
-
-        if len(title) < 5:
-            continue
-
-        price_match = re.search(
-            r'([\d.]+,\d{2})\s*(?:TL|₺)',
-            content,
-            re.I
-        )
-
-        if not price_match:
-            continue
-
+def get_page(url):
+    for attempt in range(3):
         try:
-            price = float(
-                price_match.group(1).replace(".", "").replace(",", ".")
-            )
-        except ValueError:
-            continue
-
-        if price <= 0:
-            continue
-
-        if link.startswith("/"):
-            link = "https://www.teknosa.com" + link
-        elif not link.startswith("http"):
-            continue
-
-        products.append({
-            "title": title,
-            "price": price,
-            "url": link
-        })
-
-    return products
+            req = urllib.request.Request(url, headers=HEADERS)
+            with urllib.request.urlopen(req, timeout=25) as response:
+                return response.read().decode("utf-8", errors="ignore")
+        except Exception as e:
+            print("Sayfa hatası:", url, str(e))
+            time.sleep(3 * (attempt + 1))
+    return ""
 
 
-def load_data():
-    if not os.path.exists(DATA_FILE):
-        return {}
+def clean_price(value):
+    if value is None:
+        return None
+
+    value = str(value)
+    value = re.sub(r"[^\d,.]", "", value)
+
+    if not value:
+        return None
+
+    value = value.replace(".", "").replace(",", ".")
 
     try:
-        with open(DATA_FILE, "r", encoding="utf-8") as f:
+        price = float(value)
+        if price > 0:
+            return price
+    except ValueError:
+        pass
+
+    return None
+
+
+def load_database():
+    try:
+        with open(DATABASE, "r", encoding="utf-8") as f:
             return json.load(f)
     except Exception:
         return {}
 
 
-def save_data(data):
-    with open(DATA_FILE, "w", encoding="utf-8") as f:
+def save_database(data):
+    with open(DATABASE, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
 
 
-def main():
-    old_data = load_data()
-    new_data = old_data.copy()
-    found = 0
-    notifications = 0
+def send_telegram(message):
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
 
-    for url in URLS:
-        print("Taranıyor:", url)
+    data = urllib.parse.urlencode({
+        "chat_id": CHAT_ID,
+        "text": message,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": "true"
+    }).encode()
 
+    req = urllib.request.Request(url, data=data)
+
+    try:
+        with urllib.request.urlopen(req, timeout=20) as response:
+            result = json.loads(response.read().decode())
+            print("Telegram:", result.get("ok"))
+            return result.get("ok", False)
+    except Exception as e:
+        print("Telegram gönderim hatası:", e)
+        return False
+
+
+def extract_products(html):
+    products = {}
+
+    # JSON-LD ürün verileri
+    scripts = re.findall(
+        r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
+        html,
+        re.I | re.S
+    )
+
+    def process_json(obj):
+        if isinstance(obj, list):
+            for item in obj:
+                process_json(item)
+            return
+
+        if not isinstance(obj, dict):
+            return
+
+        if "@graph" in obj:
+            process_json(obj["@graph"])
+
+        if obj.get("@type") == "ItemList":
+            process_json(obj.get("itemListElement", []))
+
+        if obj.get("@type") == "Product" or (
+            isinstance(obj.get("@type"), list)
+            and "Product" in obj["@type"]
+        ):
+            name = obj.get("name", "")
+            offers = obj.get("offers", {})
+
+            if isinstance(offers, list):
+                offers = offers[0] if offers else {}
+
+            if isinstance(offers, dict):
+                price = clean_price(
+                    offers.get("price")
+                    or offers.get("lowPrice")
+                )
+
+                link = (
+                    offers.get("url")
+                    or obj.get("url")
+                    or ""
+                )
+
+                if price and name and link:
+                    if link.startswith("/"):
+                        link = BASE_URL + link
+
+                    products[link] = {
+                        "name": unescape(str(name)),
+                        "price": price,
+                        "url": link
+                    }
+
+    for script in scripts:
         try:
-            html = fetch(url)
-            products = extract_products(html)
-            print("Bulunan ürün:", len(products))
-                    try:
-            html = fetch(url)
-            products = extract_products(html)
-            print("Bulunan ürün:", len(products))
+            process_json(json.loads(unescape(script)))
+        except Exception:
+            pass
 
-            # Buraya ekle:
-            if len(products) == 0:
-                print("HTML uzunluğu:", len(html))
-                print("İlk 500 karakter:", html[:500])
+    return products
 
-            for product in products:
-                found += 1
 
-                key = hashlib.md5(
-                    product["url"].encode()
-                ).hexdigest()
+def product_id(url):
+    return hashlib.md5(url.encode()).hexdigest()
 
-                previous = old_data.get(key)
 
-                new_data[key] = product
+def scan():
+    database = load_database()
 
-                if previous is None:
-                    continue
+    total = 0
+    new_products = 0
+    price_drops = 0
 
-                old_price = float(previous["price"])
-                new_price = product["price"]
+    for category_url in URLS:
+        print("Taranıyor:", category_url)
 
-                if new_price < old_price:
-                    discount = (old_price - new_price) / old_price * 100
+        html = get_page(category_url)
 
-                    message = (
-                        "🔥 TEKNOSA FİYAT DÜŞÜŞÜ\n\n"
-                        f"Ürün: {product['title']}\n"
-                        f"Eski fiyat: {old_price:,.2f} TL\n"
-                        f"Yeni fiyat: {new_price:,.2f} TL\n"
-                        f"İndirim: %{discount:.1f}\n\n"
-                        f"Ürün bağlantısı:\n{product['url']}"
-                    )
+        if not html:
+            print("Sayfa alınamadı.")
+            continue
 
-                    telegram(message)
-                    notifications += 1
+        found = extract_products(html)
+        print("Bulunan ürün:", len(found))
 
-        except Exception as e:
-            print("HATA:", url, str(e))
+        total += len(found)
 
-    save_data(new_data)
+        for url, product in found.items():
+            pid = product_id(url)
+            price = product["price"]
+            name = product["name"]
 
-    print("Toplam bulunan:", found)
-    print("Gönderilen bildirim:", notifications)
-    print("Tarama tamamlandı:", datetime.now())
+            previous = database.get(pid)
+
+            if previous is None:
+                database[pid] = {
+                    "name": name,
+                    "price": price,
+                    "url": url,
+                    "first_seen": datetime.now().isoformat()
+                }
+                new_products += 1
+                continue
+
+            old_price = float(previous.get("price", price))
+
+            if price < old_price:
+                discount = round(
+                    (old_price - price) / old_price * 100
+                )
+
+                message = (
+                    "🔥 <b>TEKNOSA FİYAT DÜŞÜŞÜ!</b>\n\n"
+                    f"📦 {name}\n\n"
+                    f"❌ Önceki fiyat: {old_price:,.2f} TL\n"
+                    f"✅ Yeni fiyat: {price:,.2f} TL\n"
+                    f"📉 İndirim: %{discount}\n\n"
+                    f"🛒 <a href=\"{url}\">ÜRÜNÜ İNCELE</a>\n\n"
+                    "⚡ Fırsatı kaçırma!"
+                )
+
+                if send_telegram(message):
+                    price_drops += 1
+
+            database[pid] = {
+                "name": name,
+                "price": price,
+                "url": url,
+                "last_seen": datetime.now().isoformat()
+            }
+
+        time.sleep(2)
+
+    save_database(database)
+
+    print("\n========== TARAMA RAPORU ==========")
+    print("Toplam bulunan ürün:", total)
+    print("Yeni ürün:", new_products)
+    print("Fiyat düşüşü bildirimi:", price_drops)
+    print("Tarih:", datetime.now().strftime("%d.%m.%Y %H:%M"))
+    print("===================================")
 
 
 if __name__ == "__main__":
-    main()
+    scan()
