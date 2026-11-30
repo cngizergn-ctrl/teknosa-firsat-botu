@@ -23,18 +23,20 @@ SEND_SUMMARY_REPORT = True
 # İlk taramada mesaj yağmuru olmaması için tek seferde gönderilecek azami yeni ürün bildirimi (0 = sınırsız)
 MAX_NEW_PRODUCT_ALERTS = 25
 
-# 404 veren URL'leri tarayıcıdan kontrol edip güncel adresleriyle değiştirebilirsin.
+# 404 veren eski linkler temizlendi ve güncel kategori/arama linkleri eklendi.
 URLS = [
     "https://www.teknosa.com/cep-telefonu-c-100001",
+    "https://www.teknosa.com/cep-telefonu-c-100001?search=telefon",
     "https://www.teknosa.com/tablet-c-100006",
     "https://www.teknosa.com/dizustu-bilgisayar-c-100003",
     "https://www.teknosa.com/masaustu-bilgisayar-c-100004",
     "https://www.teknosa.com/televizyon-c-100005",
-    "https://www.teknosa.com/kulaklik-c-100008",
-    "https://www.teknosa.com/beyaz-esya-c-100010",
-    "https://www.teknosa.com/kucuk-ev-aletleri-c-100011",
-    "https://www.teknosa.com/oyun-konsollari-c-100012",
-    "https://www.teknosa.com/akilli-saat-c-100009",
+    "https://www.teknosa.com/yapay-zeka-ile-arama?s=Kulakl%C4%B1k",
+    "https://www.teknosa.com/yapay-zeka-ile-arama?s=Oyun%20konsollar%C4%B1",
+    "https://www.teknosa.com/yapay-zeka-ile-arama?s=Ak%C4%B1ll%C4%B1%20saat",
+    "https://www.teknosa.com/yapay-zeka-ile-arama?s=Dron",
+    "https://www.teknosa.com/yapay-zeka-ile-arama?s=Powerbank",
+    "https://www.teknosa.com/yapay-zeka-ile-arama?s=F%C4%B1rsatlar",
 ]
 
 HEADERS = {
