@@ -16,14 +16,16 @@ CHAT_ID = os.environ["CHAT_ID"]
 
 BASE_URL = "https://www.teknosa.com"
 
-# Yeni bulunan ürünleri de Telegram'a göndermek için True, sadece fiyat düşüşü için False yapabilirsin.
-NOTIFY_NEW_PRODUCTS = True
-# Tarama sonunda Telegram'a kısa özet mesajı göndermek için True yapabilirsin.
+# Yeni bulunan ürünlerde mesaj atma; sadece fiyat düşüşü bildirimi için False.
+NOTIFY_NEW_PRODUCTS = False
+# Tarama sonunda Telegram'a kısa özet mesajı göndermek için True.
 SEND_SUMMARY_REPORT = True
+# En az yüzde kaç indirimde bildirim gönderilsin (%10 ve üzeri için 10).
+MIN_DISCOUNT_PERCENT = 10
 # İlk taramada mesaj yağmuru olmaması için tek seferde gönderilecek azami yeni ürün bildirimi (0 = sınırsız)
 MAX_NEW_PRODUCT_ALERTS = 25
 
-# 404 veren eski linkler temizlendi ve güncel kategori/arama linkleri eklendi.
+# Telefonlar dahil tüm kategori ve arama linkleri
 URLS = [
     "https://www.teknosa.com/cep-telefonu-c-100001",
     "https://www.teknosa.com/cep-telefonu-c-100001?search=telefon",
@@ -240,6 +242,7 @@ def scan():
     new_products = 0
     new_product_alerts_sent = 0
     price_drops = 0
+    below_threshold_drops = 0
     price_increases = 0
     failed_pages = 0
     not_found_urls = []
@@ -300,22 +303,24 @@ def scan():
             old_price = float(previous.get("price", price))
 
             if price < old_price:
-                discount = round(
-                    (old_price - price) / old_price * 100
-                )
+                discount_exact = (old_price - price) / old_price * 100
+                discount = round(discount_exact)
 
-                message = (
-                    "🔥 <b>TEKNOSA FİYAT DÜŞÜŞÜ!</b>\n\n"
-                    f"📦 {name}\n\n"
-                    f"❌ Önceki fiyat: {old_price:,.2f} TL\n"
-                    f"✅ Yeni fiyat: {price:,.2f} TL\n"
-                    f"📉 İndirim: %{discount}\n\n"
-                    f"🛒 <a href=\"{url}\">ÜRÜNÜ İNCELE</a>\n\n"
-                    "⚡ Fırsatı kaçırma!"
-                )
+                if discount_exact >= MIN_DISCOUNT_PERCENT:
+                    message = (
+                        "🔥 <b>TEKNOSA FİYAT DÜŞÜŞÜ!</b>\n\n"
+                        f"📦 {name}\n\n"
+                        f"❌ Önceki fiyat: {old_price:,.2f} TL\n"
+                        f"✅ Yeni fiyat: {price:,.2f} TL\n"
+                        f"📉 İndirim: %{discount}\n\n"
+                        f"🛒 <a href=\"{url}\">ÜRÜNÜ İNCELE</a>\n\n"
+                        "⚡ Fırsatı kaçırma!"
+                    )
 
-                if send_telegram(message):
-                    price_drops += 1
+                    if send_telegram(message):
+                        price_drops += 1
+                else:
+                    below_threshold_drops += 1
             elif price > old_price:
                 price_increases += 1
 
@@ -343,7 +348,8 @@ def scan():
             f"• Taranan kayıt: {scanned_items}\n"
             f"• Toplam tekil ürün: {len(database)}\n"
             f"• Yeni ürün: {new_products}\n"
-            f"• Fiyat düşüşü bildirimi: {price_drops}\n"
+            f"• %10+ indirim bildirimi: {price_drops}\n"
+            f"• %10 altı düşüş: {below_threshold_drops}\n"
             f"• Başarısız sayfa: {failed_pages}/{len(URLS)}\n"
             f"• Tarih: {datetime.now().strftime('%d.%m.%Y %H:%M')}"
         )
@@ -354,7 +360,8 @@ def scan():
     print("Veritabanındaki toplam tekil ürün:", len(database))
     print("Yeni ürün:", new_products)
     print("Gönderilen yeni ürün bildirimi:", new_product_alerts_sent)
-    print("Fiyat düşüşü bildirimi:", price_drops)
+    print(f"%{MIN_DISCOUNT_PERCENT}+ fiyat düşüşü bildirimi:", price_drops)
+    print(f"%{MIN_DISCOUNT_PERCENT} altı fiyat düşüşü:", below_threshold_drops)
     print("Fiyat artışı:", price_increases)
     print("Başarısız sayfa:", failed_pages)
     if not_found_urls:
