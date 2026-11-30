@@ -1,14 +1,15 @@
-
-import os
-import re
-import json
-import time
 import hashlib
-import urllib.request
-import urllib.parse
+import http.cookiejar
+import json
+import os
+import random
+import re
+import time
 import urllib.error
-from html import unescape
+import urllib.parse
+import urllib.request
 from datetime import datetime
+from html import unescape
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 CHAT_ID = os.environ["CHAT_ID"]
@@ -31,23 +32,50 @@ URLS = [
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/131.0.0.0 Safari/537.36"
     ),
-    "Accept-Language": "tr-TR,tr;q=0.9,en;q=0.8",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+    "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
+    "Accept-Encoding": "identity",
+    "Referer": f"{BASE_URL}/",
+    "Connection": "keep-alive",
+    "Upgrade-Insecure-Requests": "1",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "same-origin",
+    "Sec-Fetch-User": "?1",
 }
 
 DATABASE = "products.json"
 
 
-def get_page(url):
+def build_opener():
+    cookie_jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookie_jar))
+    opener.addheaders = list(HEADERS.items())
+    return opener
+
+
+def warmup_session(opener):
+    try:
+        req = urllib.request.Request(BASE_URL, headers={"Referer": ""})
+        with opener.open(req, timeout=20) as response:
+            response.read()
+        time.sleep(random.uniform(2.0, 4.0))
+    except Exception as e:
+        print("Ana sayfa oturum uyarısı:", str(e))
+
+
+def get_page(opener, url):
     for attempt in range(3):
         try:
-            req = urllib.request.Request(url, headers=HEADERS)
-            with urllib.request.urlopen(req, timeout=25) as response:
+            req = urllib.request.Request(url)
+            with opener.open(req, timeout=25) as response:
                 return response.read().decode("utf-8", errors="ignore")
         except Exception as e:
             print("Sayfa hatası:", url, str(e))
-            time.sleep(3 * (attempt + 1))
+            time.sleep(random.uniform(3.0, 6.0) * (attempt + 1))
     return ""
 
 
@@ -61,7 +89,10 @@ def clean_price(value):
     if not value:
         return None
 
-    value = value.replace(".", "").replace(",", ".")
+    if "," in value and "." in value:
+        value = value.replace(".", "").replace(",", ".")
+    elif "," in value:
+        value = value.replace(",", ".")
 
     try:
         price = float(value)
@@ -82,8 +113,10 @@ def load_database():
 
 
 def save_database(data):
-    with open(DATABASE, "w", encoding="utf-8") as f:
+    temp_file = f"{DATABASE}.tmp"
+    with open(temp_file, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(temp_file, DATABASE)
 
 
 def send_telegram(message):
@@ -93,7 +126,7 @@ def send_telegram(message):
         "chat_id": CHAT_ID,
         "text": message,
         "parse_mode": "HTML",
-        "disable_web_page_preview": "true"
+        "disable_web_page_preview": "true",
     }).encode()
 
     req = urllib.request.Request(url, data=data)
@@ -111,11 +144,10 @@ def send_telegram(message):
 def extract_products(html):
     products = {}
 
-    # JSON-LD ürün verileri
     scripts = re.findall(
         r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
         html,
-        re.I | re.S
+        re.I | re.S,
     )
 
     def process_json(obj):
@@ -132,6 +164,9 @@ def extract_products(html):
 
         if obj.get("@type") == "ItemList":
             process_json(obj.get("itemListElement", []))
+
+        if "item" in obj and isinstance(obj["item"], dict):
+            process_json(obj["item"])
 
         if obj.get("@type") == "Product" or (
             isinstance(obj.get("@type"), list)
@@ -160,9 +195,9 @@ def extract_products(html):
                         link = BASE_URL + link
 
                     products[link] = {
-                        "name": unescape(str(name)),
+                        "name": unescape(str(name)).strip(),
                         "price": price,
-                        "url": link
+                        "url": link,
                     }
 
     for script in scripts:
@@ -180,24 +215,30 @@ def product_id(url):
 
 def scan():
     database = load_database()
+    opener = build_opener()
+    warmup_session(opener)
 
     total = 0
     new_products = 0
     price_drops = 0
+    failed_pages = 0
 
     for category_url in URLS:
         print("Taranıyor:", category_url)
 
-        html = get_page(category_url)
+        html = get_page(opener, category_url)
 
         if not html:
             print("Sayfa alınamadı.")
+            failed_pages += 1
+            time.sleep(random.uniform(3.0, 5.0))
             continue
 
         found = extract_products(html)
         print("Bulunan ürün:", len(found))
 
         total += len(found)
+        now_iso = datetime.now().isoformat()
 
         for url, product in found.items():
             pid = product_id(url)
@@ -211,7 +252,8 @@ def scan():
                     "name": name,
                     "price": price,
                     "url": url,
-                    "first_seen": datetime.now().isoformat()
+                    "first_seen": now_iso,
+                    "last_seen": now_iso,
                 }
                 new_products += 1
                 continue
@@ -240,17 +282,26 @@ def scan():
                 "name": name,
                 "price": price,
                 "url": url,
-                "last_seen": datetime.now().isoformat()
+                "first_seen": previous.get("first_seen", now_iso),
+                "last_seen": now_iso,
             }
 
-        time.sleep(2)
+        time.sleep(random.uniform(2.5, 5.0))
 
     save_database(database)
+
+    if failed_pages == len(URLS):
+        send_telegram(
+            "⚠️ <b>TEKNOSA TARAMA UYARISI</b>\n\n"
+            f"Tüm kategori sayfaları ({failed_pages}/{len(URLS)}) alınamadı. "
+            "Büyük olasılıkla 403/bot engeli devam ediyor."
+        )
 
     print("\n========== TARAMA RAPORU ==========")
     print("Toplam bulunan ürün:", total)
     print("Yeni ürün:", new_products)
     print("Fiyat düşüşü bildirimi:", price_drops)
+    print("Başarısız sayfa:", failed_pages)
     print("Tarih:", datetime.now().strftime("%d.%m.%Y %H:%M"))
     print("===================================")
 
