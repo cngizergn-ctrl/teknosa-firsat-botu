@@ -16,6 +16,13 @@ CHAT_ID = os.environ["CHAT_ID"]
 
 BASE_URL = "https://www.teknosa.com"
 
+# Yeni bulunan ürünleri de Telegram'a göndermek için True, sadece fiyat düşüşü için False yapabilirsin.
+NOTIFY_NEW_PRODUCTS = True
+# Tarama sonunda Telegram'a kısa özet mesajı göndermek için True yapabilirsin.
+SEND_SUMMARY_REPORT = True
+# İlk taramada mesaj yağmuru olmaması için tek seferde gönderilecek azami yeni ürün bildirimi (0 = sınırsız)
+MAX_NEW_PRODUCT_ALERTS = 25
+
 # 404 veren URL'leri tarayıcıdan kontrol edip güncel adresleriyle değiştirebilirsin.
 URLS = [
     "https://www.teknosa.com/cep-telefonu-c-100001",
@@ -142,6 +149,8 @@ def send_telegram(message):
         with urllib.request.urlopen(req, timeout=20) as response:
             result = json.loads(response.read().decode())
             print("Telegram:", result.get("ok"))
+            if result.get("ok", False):
+                time.sleep(0.4)
             return result.get("ok", False)
     except Exception as e:
         print("Telegram gönderim hatası:", e)
@@ -227,6 +236,7 @@ def scan():
 
     scanned_items = 0
     new_products = 0
+    new_product_alerts_sent = 0
     price_drops = 0
     price_increases = 0
     failed_pages = 0
@@ -267,6 +277,22 @@ def scan():
                     "last_seen": now_iso,
                 }
                 new_products += 1
+
+                can_send_new = NOTIFY_NEW_PRODUCTS and (
+                    MAX_NEW_PRODUCT_ALERTS == 0
+                    or new_product_alerts_sent < MAX_NEW_PRODUCT_ALERTS
+                )
+
+                if can_send_new:
+                    new_msg = (
+                        "🆕 <b>YENİ ÜRÜN BULUNDU</b>\n\n"
+                        f"📦 {name}\n"
+                        f"💰 Fiyat: {price:,.2f} TL\n\n"
+                        f"🛒 <a href=\"{url}\">ÜRÜNÜ İNCELE</a>"
+                    )
+                    if send_telegram(new_msg):
+                        new_product_alerts_sent += 1
+
                 continue
 
             old_price = float(previous.get("price", price))
@@ -309,11 +335,23 @@ def scan():
             f"Tüm kategori sayfaları ({failed_pages}/{len(URLS)}) alınamadı. "
             "Bot engeli veya bağlantı sorunu olabilir."
         )
+    elif SEND_SUMMARY_REPORT:
+        summary_msg = (
+            "📊 <b>TEKNOSA TARAMA ÖZETİ</b>\n\n"
+            f"• Taranan kayıt: {scanned_items}\n"
+            f"• Toplam tekil ürün: {len(database)}\n"
+            f"• Yeni ürün: {new_products}\n"
+            f"• Fiyat düşüşü bildirimi: {price_drops}\n"
+            f"• Başarısız sayfa: {failed_pages}/{len(URLS)}\n"
+            f"• Tarih: {datetime.now().strftime('%d.%m.%Y %H:%M')}"
+        )
+        send_telegram(summary_msg)
 
     print("\n========== TARAMA RAPORU ==========")
     print("Bu turda taranan ürün kaydı:", scanned_items)
     print("Veritabanındaki toplam tekil ürün:", len(database))
     print("Yeni ürün:", new_products)
+    print("Gönderilen yeni ürün bildirimi:", new_product_alerts_sent)
     print("Fiyat düşüşü bildirimi:", price_drops)
     print("Fiyat artışı:", price_increases)
     print("Başarısız sayfa:", failed_pages)
