@@ -16,6 +16,7 @@ CHAT_ID = os.environ["CHAT_ID"]
 
 BASE_URL = "https://www.teknosa.com"
 
+# 404 veren URL'leri tarayıcıdan kontrol edip güncel adresleriyle değiştirebilirsin.
 URLS = [
     "https://www.teknosa.com/cep-telefonu-c-100001",
     "https://www.teknosa.com/tablet-c-100006",
@@ -72,11 +73,16 @@ def get_page(opener, url):
         try:
             req = urllib.request.Request(url)
             with opener.open(req, timeout=25) as response:
-                return response.read().decode("utf-8", errors="ignore")
+                return response.read().decode("utf-8", errors="ignore"), None
+        except urllib.error.HTTPError as e:
+            print("Sayfa hatası:", url, str(e))
+            if e.code == 404:
+                return "", 404
+            time.sleep(random.uniform(3.0, 6.0) * (attempt + 1))
         except Exception as e:
             print("Sayfa hatası:", url, str(e))
             time.sleep(random.uniform(3.0, 6.0) * (attempt + 1))
-    return ""
+    return "", None
 
 
 def clean_price(value):
@@ -107,7 +113,8 @@ def clean_price(value):
 def load_database():
     try:
         with open(DATABASE, "r", encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
     except Exception:
         return {}
 
@@ -218,26 +225,30 @@ def scan():
     opener = build_opener()
     warmup_session(opener)
 
-    total = 0
+    scanned_items = 0
     new_products = 0
     price_drops = 0
+    price_increases = 0
     failed_pages = 0
+    not_found_urls = []
 
     for category_url in URLS:
         print("Taranıyor:", category_url)
 
-        html = get_page(opener, category_url)
+        html, status_code = get_page(opener, category_url)
 
         if not html:
             print("Sayfa alınamadı.")
             failed_pages += 1
-            time.sleep(random.uniform(3.0, 5.0))
+            if status_code == 404:
+                not_found_urls.append(category_url)
+            time.sleep(random.uniform(2.5, 4.5))
             continue
 
         found = extract_products(html)
         print("Bulunan ürün:", len(found))
 
-        total += len(found)
+        scanned_items += len(found)
         now_iso = datetime.now().isoformat()
 
         for url, product in found.items():
@@ -277,6 +288,8 @@ def scan():
 
                 if send_telegram(message):
                     price_drops += 1
+            elif price > old_price:
+                price_increases += 1
 
             database[pid] = {
                 "name": name,
@@ -294,14 +307,18 @@ def scan():
         send_telegram(
             "⚠️ <b>TEKNOSA TARAMA UYARISI</b>\n\n"
             f"Tüm kategori sayfaları ({failed_pages}/{len(URLS)}) alınamadı. "
-            "Büyük olasılıkla 403/bot engeli devam ediyor."
+            "Bot engeli veya bağlantı sorunu olabilir."
         )
 
     print("\n========== TARAMA RAPORU ==========")
-    print("Toplam bulunan ürün:", total)
+    print("Bu turda taranan ürün kaydı:", scanned_items)
+    print("Veritabanındaki toplam tekil ürün:", len(database))
     print("Yeni ürün:", new_products)
     print("Fiyat düşüşü bildirimi:", price_drops)
+    print("Fiyat artışı:", price_increases)
     print("Başarısız sayfa:", failed_pages)
+    if not_found_urls:
+        print("404 veren URL'ler:", ", ".join(not_found_urls))
     print("Tarih:", datetime.now().strftime("%d.%m.%Y %H:%M"))
     print("===================================")
 
