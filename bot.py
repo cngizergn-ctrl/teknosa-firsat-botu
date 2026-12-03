@@ -20,10 +20,16 @@ BASE_URL = "https://www.teknosa.com"
 NOTIFY_NEW_PRODUCTS = False
 # Tarama sonunda Telegram'a kısa özet mesajı göndermek için True.
 SEND_SUMMARY_REPORT = True
+# Her kaç turda bir özet mesaj gönderilsin (5-15 dk döngüde her turda spam olmaması için örn. 4 = ~30-60 dk)
+SUMMARY_EVERY_N_RUNS = 4
 # En az yüzde kaç indirimde bildirim gönderilsin (%10 ve üzeri için 10).
 MIN_DISCOUNT_PERCENT = 10
-# Tekno Club / Üyelere Özel fiyatları en az %10 indirim koşuluyla kontrol et.
+# TeknoClub / Üyelere Özel etiketli ürünleri tarayıp indirim hesapla.
 CHECK_TEKNOCLUB_DISCOUNTS = True
+# True ise 5-15 dakika aralığında sürekli döngüde çalışır; False ise tek tur çalışıp çıkar.
+LOOP_MODE = True
+MIN_INTERVAL_MINUTES = 5
+MAX_INTERVAL_MINUTES = 15
 # İlk taramada mesaj yağmuru olmaması için tek seferde gönderilecek azami yeni ürün bildirimi (0 = sınırsız)
 MAX_NEW_PRODUCT_ALERTS = 25
 
@@ -62,6 +68,10 @@ HEADERS = {
 }
 
 DATABASE = "products.json"
+CLUB_BADGE_RE = re.compile(
+    r"tekno\s*club|üye(?:lere)?\s*özel|tekno-?club",
+    re.I,
+)
 
 
 def build_opener():
@@ -76,7 +86,7 @@ def warmup_session(opener):
         req = urllib.request.Request(BASE_URL, headers={"Referer": ""})
         with opener.open(req, timeout=20) as response:
             response.read()
-        time.sleep(random.uniform(2.0, 4.0))
+        time.sleep(random.uniform(1.5, 3.0))
     except Exception as e:
         print("Ana sayfa oturum uyarısı:", str(e))
 
@@ -91,10 +101,10 @@ def get_page(opener, url):
             print("Sayfa hatası:", url, str(e))
             if e.code == 404:
                 return "", 404
-            time.sleep(random.uniform(3.0, 6.0) * (attempt + 1))
+            time.sleep(random.uniform(2.5, 5.0) * (attempt + 1))
         except Exception as e:
             print("Sayfa hatası:", url, str(e))
-            time.sleep(random.uniform(3.0, 6.0) * (attempt + 1))
+            time.sleep(random.uniform(2.5, 5.0) * (attempt + 1))
     return "", None
 
 
@@ -142,71 +152,82 @@ def extract_prices_from_text(text):
     return prices
 
 
-def extract_teknoclub_deals(html, known_products):
+def _find_nearest_product(snippet, found_products, db_products):
+    """HTML bloğu içinde geçen ürün linkini veya adını eşleştirir."""
+    hrefs = re.findall(r'href=["\']([^"\']+-p-\d+[^"\']*)["\']', snippet, re.I)
+    for raw_href in hrefs:
+        full_url = normalize_url(raw_href).split("?")[0]
+        if full_url in found_products:
+            return found_products[full_url]
+        for prod in db_products.values():
+            if prod.get("url", "").split("?")[0] == full_url:
+                return prod
+
+    for prod in found_products.values():
+        path = urllib.parse.urlparse(prod["url"]).path
+        if path and len(path) > 6 and path in snippet:
+            return prod
+
+    return None
+
+
+def extract_teknoclub_deals(html, found_products, db_products):
     """
-    HTML içindeki TeknoClub / Üyelere Özel fiyat etiketlerini tarar.
-    Normal fiyat ile Club fiyatı arasında >= MIN_DISCOUNT_PERCENT indirim varsa döndürür.
+    HTML içinde TeknoClub / Üyelere Özel etiketinin yapıştığı ürünleri yakalar.
+    Etiketli blokta eski ve yeni fiyat (veya bilinen ürün fiyatı ile indirimli fiyat) varsa
+    indirim yüzdesini kendisi hesaplar ve >= MIN_DISCOUNT_PERCENT olanları döndürür.
     """
     club_deals = {}
 
-    # Bilinen ürün linklerini sayfa içinde bulup çevresindeki fiyat bloklarını kontrol et
-    for url, prod in known_products.items():
-        path = urllib.parse.urlparse(url).path
-        if not path or len(path) < 5:
+    for m in CLUB_BADGE_RE.finditer(html):
+        start = max(0, m.start() - 1800)
+        end = min(len(html), m.end() + 1800)
+        snippet = html[start:end]
+
+        prod = _find_nearest_product(snippet, found_products, db_products)
+        plain = re.sub(r"<[^>]+>", " ", unescape(snippet))
+        plain = re.sub(r"\s+", " ", plain).strip()
+
+        prices = extract_prices_from_text(plain)
+        unique_sorted = sorted(set(prices))
+
+        club_price = None
+        list_price = None
+
+        if len(unique_sorted) >= 2:
+            club_price = unique_sorted[0]
+            list_price = unique_sorted[-1]
+        elif len(unique_sorted) == 1 and prod and prod.get("price"):
+            candidate = unique_sorted[0]
+            known_price = float(prod["price"])
+            if candidate < known_price:
+                club_price = candidate
+                list_price = known_price
+
+        if prod and prod.get("price") and club_price and float(prod["price"]) > club_price:
+            list_price = max(list_price or 0, float(prod["price"]))
+
+        if not club_price or not list_price or list_price <= club_price:
             continue
 
-        for m in re.finditer(re.escape(path), html):
-            start = max(0, m.start() - 1200)
-            end = min(len(html), m.end() + 2500)
-            snippet = html[start:end]
+        discount_exact = (list_price - club_price) / list_price * 100
+        if discount_exact < MIN_DISCOUNT_PERCENT:
+            continue
 
-            plain = re.sub(r"<[^>]+>", " ", unescape(snippet))
-            plain = re.sub(r"\s+", " ", plain).strip()
+        url = prod["url"] if prod else f"#club-{hashlib.md5(plain[:120].encode()).hexdigest()[:10]}"
+        name = prod["name"] if prod else plain[:90]
 
-            if not re.search(r"tekno\s*club|üye(?:lere)?\s*özel", plain, re.I):
-                continue
-
-            club_match = re.search(
-                r"(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})?)\s*TL\s*(?:tekno\s*club|üye(?:lere)?\s*özel)|"
-                r"(?:tekno\s*club|üye(?:lere)?\s*özel)[^0-9]{0,40}(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})?)\s*TL",
-                plain,
-                re.I,
-            )
-
-            club_price = None
-            if club_match:
-                raw_club = club_match.group(1) or club_match.group(2)
-                club_price = clean_price(raw_club)
-
-            all_prices = extract_prices_from_text(plain)
-            if not all_prices:
-                continue
-
-            if club_price is None:
-                # Etiket bulunduysa ve en az 2 fiyat varsa en düşük fiyatı club fiyatı varsay
-                unique_sorted = sorted(set(all_prices))
-                if len(unique_sorted) >= 2:
-                    club_price = unique_sorted[0]
-
-            if club_price is None:
-                continue
-
-            # Normal/liste fiyatı: bilinen ürün fiyatı veya bloktaki en yüksek fiyat
-            list_price = max(all_prices)
-            if prod.get("price") and prod["price"] > club_price:
-                list_price = max(list_price, float(prod["price"]))
-
-            if list_price > club_price:
-                discount_exact = (list_price - club_price) / list_price * 100
-                if discount_exact >= MIN_DISCOUNT_PERCENT:
-                    club_deals[url] = {
-                        "name": prod["name"],
-                        "url": url,
-                        "list_price": list_price,
-                        "club_price": club_price,
-                        "discount_exact": discount_exact,
-                        "discount": round(discount_exact),
-                    }
+        existing = club_deals.get(url)
+        if not existing or discount_exact > existing["discount_exact"]:
+            club_deals[url] = {
+                "name": name,
+                "url": url,
+                "list_price": list_price,
+                "club_price": club_price,
+                "discount_exact": discount_exact,
+                "discount": round(discount_exact),
+                "has_real_url": bool(prod),
+            }
 
     return club_deals
 
@@ -320,7 +341,7 @@ def product_id(url):
     return hashlib.md5(url.encode()).hexdigest()
 
 
-def scan():
+def scan(run_number=1):
     database = load_database()
     opener = build_opener()
     warmup_session(opener)
@@ -345,14 +366,14 @@ def scan():
             failed_pages += 1
             if status_code == 404:
                 not_found_urls.append(category_url)
-            time.sleep(random.uniform(2.5, 4.5))
+            time.sleep(random.uniform(1.5, 3.0))
             continue
 
         found = extract_products(html)
         print("Bulunan ürün:", len(found))
 
         club_deals = (
-            extract_teknoclub_deals(html, found)
+            extract_teknoclub_deals(html, found, database)
             if CHECK_TEKNOCLUB_DISCOUNTS
             else {}
         )
@@ -400,13 +421,18 @@ def scan():
                         new_product_alerts_sent += 1
 
                 if club_info:
+                    link_line = (
+                        f"🛒 <a href=\"{url}\">ÜRÜNÜ İNCELE</a>\n\n"
+                        if club_info.get("has_real_url")
+                        else ""
+                    )
                     club_msg = (
                         "💳 <b>TEKNOCLUB ÜYELERE ÖZEL İNDİRİM!</b>\n\n"
                         f"📦 {name}\n\n"
                         f"🏷️ Normal fiyat: {club_info['list_price']:,.2f} TL\n"
                         f"💎 TeknoClub fiyat: {club_info['club_price']:,.2f} TL\n"
                         f"📉 İndirim: %{club_info['discount']}\n\n"
-                        f"🛒 <a href=\"{url}\">ÜRÜNÜ İNCELE</a>\n\n"
+                        f"{link_line}"
                         "⚡ Üyelere özel fırsatı kaçırma!"
                     )
                     if send_telegram(club_msg):
@@ -442,13 +468,18 @@ def scan():
             if club_info:
                 new_club_price = club_info["club_price"]
                 if last_club_price is None or new_club_price < float(last_club_price):
+                    link_line = (
+                        f"🛒 <a href=\"{url}\">ÜRÜNÜ İNCELE</a>\n\n"
+                        if club_info.get("has_real_url")
+                        else ""
+                    )
                     club_msg = (
                         "💳 <b>TEKNOCLUB ÜYELERE ÖZEL İNDİRİM!</b>\n\n"
                         f"📦 {name}\n\n"
                         f"🏷️ Normal fiyat: {club_info['list_price']:,.2f} TL\n"
                         f"💎 TeknoClub fiyat: {new_club_price:,.2f} TL\n"
                         f"📉 İndirim: %{club_info['discount']}\n\n"
-                        f"🛒 <a href=\"{url}\">ÜRÜNÜ İNCELE</a>\n\n"
+                        f"{link_line}"
                         "⚡ Üyelere özel fırsatı kaçırma!"
                     )
                     if send_telegram(club_msg):
@@ -467,9 +498,13 @@ def scan():
 
             database[pid] = updated_entry
 
-        time.sleep(random.uniform(2.5, 5.0))
+        time.sleep(random.uniform(1.5, 3.0))
 
     save_database(database)
+
+    should_send_summary = SEND_SUMMARY_REPORT and (
+        not LOOP_MODE or run_number % max(1, SUMMARY_EVERY_N_RUNS) == 1
+    )
 
     if failed_pages == len(URLS):
         send_telegram(
@@ -477,9 +512,10 @@ def scan():
             f"Tüm kategori sayfaları ({failed_pages}/{len(URLS)}) alınamadı. "
             "Bot engeli veya bağlantı sorunu olabilir."
         )
-    elif SEND_SUMMARY_REPORT:
+    elif should_send_summary:
         summary_msg = (
             "📊 <b>TEKNOSA TARAMA ÖZETİ</b>\n\n"
+            f"• Tur: #{run_number}\n"
             f"• Taranan kayıt: {scanned_items}\n"
             f"• Toplam tekil ürün: {len(database)}\n"
             f"• Yeni ürün: {new_products}\n"
@@ -492,6 +528,7 @@ def scan():
         send_telegram(summary_msg)
 
     print("\n========== TARAMA RAPORU ==========")
+    print("Tur:", run_number)
     print("Bu turda taranan ürün kaydı:", scanned_items)
     print("Veritabanındaki toplam tekil ürün:", len(database))
     print("Yeni ürün:", new_products)
@@ -507,5 +544,24 @@ def scan():
     print("===================================")
 
 
+def main():
+    if not LOOP_MODE:
+        scan(run_number=1)
+        return
+
+    run_number = 1
+    while True:
+        try:
+            scan(run_number=run_number)
+        except Exception as e:
+            print("Beklenmeyen tarama hatası:", e)
+
+        wait_minutes = random.uniform(MIN_INTERVAL_MINUTES, MAX_INTERVAL_MINUTES)
+        wait_seconds = int(wait_minutes * 60)
+        print(f"Sonraki tarama {wait_minutes:.1f} dakika sonra ({wait_seconds} sn)...")
+        time.sleep(wait_seconds)
+        run_number += 1
+
+
 if __name__ == "__main__":
-    scan()
+    main()
